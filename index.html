@@ -641,6 +641,14 @@ body { background: radial-gradient(1100px 600px at 85% -8%, rgba(var(--lime-rgb)
 .theme-toggle:hover { border-color: var(--lime); color: var(--lime); }
 .theme-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; display: none; }
 .theme-toggle[data-mode="auto"] .ic-auto, .theme-toggle[data-mode="light"] .ic-light, .theme-toggle[data-mode="dark"] .ic-dark { display: block; }
+.library-item.wish-item > div.wish-main { display: flex; align-items: center; gap: 14px; flex: 1; }
+.wish-main .cover { width: 58px; flex: none; border-radius: 7px; }
+.wish-main .cover.no-image { padding: 6px; }
+.wish-text { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.wish-total { margin: 14px 0 0; font-weight: 700; }
+.wish-detail .cover { width: 130px; margin-bottom: 12px; }
+.wish-links { overflow-wrap: anywhere; white-space: pre-wrap; margin: 12px 0; }
+.wish-links a { color: var(--lime); text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -1000,11 +1008,15 @@ body { background: radial-gradient(1100px 600px at 85% -8%, rgba(var(--lime-rgb)
                 <form id="wishlist-form" class="library-form">
                   <label>Book title *<input name="title" maxlength="180" required></label>
                   <label>Author<input name="author" maxlength="140"></label>
-                  <label>Note<input name="note" maxlength="500" placeholder="Where to find it, who recommended it…"></label>
+                  <label>Note<input name="note" maxlength="500" placeholder="Who recommended it…"></label>
+                  <label>Estimated price (৳)<input name="price" inputmode="decimal" maxlength="12"></label>
+                  <label>Photo link<input name="coverUrl" type="url" maxlength="1000" placeholder="https://… address of a cover picture"></label>
+                  <label class="wide">Where and how to buy<textarea name="buyInfo" maxlength="2000" placeholder="Shop names, website links, delivery details…"></textarea></label>
                   <div class="library-actions"><button id="wishlist-submit" class="primary-button" type="submit">Add to wish list</button></div>
                 </form>
               </div>
             </details>
+            <p id="wishlist-total" class="wish-total hidden"></p>
             <div id="wishlist-list" class="attention-list" style="margin-top:14px"></div>
           </article>
           </div>
@@ -3267,12 +3279,57 @@ function renderMyReading() {
   if (sorted.length) { const det = document.createElement("details"); det.className = "mr-edit"; det.append(mk("summary", "", "Edit finish dates")); sorted.forEach((r) => det.append(finishedRow(r, finDate(r)))); fin.append(det); }
 }
 
+function parsePrice(value) {
+  const t = normDigits(value).replace("৳", "");
+  if (!t) return null;
+  const n = Number(t);
+  if (!/^\d+(\.\d{1,2})?$/.test(t) || n > 10000000) throw new Error("Enter the price as a number, for example 450.");
+  return n;
+}
+const taka = (n) => `৳${n.toLocaleString("en-IN")}`;
+const wishError = (error) => error?.code === "permission-denied" ? "Not saved. Publish the new firestore.rules in the Firebase Console first." : friendlyError(error);
+function linkedText(text) {
+  const node = document.createElement("p"); node.className = "wish-links";
+  String(text).split(/(https?:\/\/[^\s]+)/).forEach((part, i) => {
+    if (i % 2 && safeUrl(part)) { const a = document.createElement("a"); a.href = safeUrl(part); a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = part; node.append(a); }
+    else node.append(part);
+  });
+  return node;
+}
+function openWishDialog(id) {
+  const item = wishlistItems.find((entry) => entry.id === id); if (!item) return;
+  dialogBookId = "";
+  const box = document.createElement("div"); box.className = "wish-detail";
+  const heading = document.createElement("h2"); heading.textContent = item.title || "Untitled";
+  const meta = document.createElement("p"); meta.className = "muted"; meta.textContent = [item.author, item.publicationYear, item.publisher, item.genre, item.note].filter(Boolean).join(" · ");
+  const form = document.createElement("form"); form.className = "library-form";
+  form.innerHTML = `<label>Estimated price (৳)<input name="price" inputmode="decimal" maxlength="12"></label><label>Photo link<input name="coverUrl" type="url" maxlength="1000" placeholder="https://…"></label><label class="wide">Where and how to buy<textarea name="buyInfo" maxlength="2000" placeholder="Shop names, website links, delivery details…"></textarea></label><p class="message wide" role="status"></p><div class="library-actions"><button class="primary-button" type="submit">Save</button></div>`;
+  for (const key of ["price", "coverUrl", "buyInfo"]) form.elements[key].value = item[key] ?? "";
+  box.append(makeCover(item), heading, meta);
+  if (item.buyInfo) box.append(linkedText(item.buyInfo));
+  box.append(form);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = form.querySelector("button"); const status = form.querySelector(".message"); button.disabled = true;
+    try {
+      const price = parsePrice(form.elements.price.value);
+      const cover = clean(form.elements.coverUrl.value); const info = clean(form.elements.buyInfo.value).slice(0, 2000);
+      if (cover && !safeUrl(cover)) throw new Error("The photo link must start with http:// or https://");
+      await updateDoc(doc(db, "libraries", LIBRARY_ID, "wishlist", id), { price: price === null ? deleteField() : price, coverUrl: cover || deleteField(), buyInfo: info || deleteField(), updatedAt: serverTimestamp(), updatedBy: currentUser.uid });
+      closeBookDialog(); showToast("Wish list updated.");
+    } catch (error) { status.textContent = wishError(error); status.className = "message wide error"; }
+    finally { button.disabled = false; }
+  });
+  $("#book-dialog-body").replaceChildren(box); $("#book-dialog").showModal();
+}
 function wishlistPayload(source) {
   const data = { title: clean(source.title).slice(0, 180), updatedAt: serverTimestamp(), updatedBy: currentUser.uid };
   const text = (key, max, value) => { const v = clean(value).slice(0, max); if (v) data[key] = v; };
   text("author", 140, source.author); text("isbn", 20, source.isbn); text("publisher", 120, source.publisher); text("genre", 80, source.genre); text("note", 500, source.note);
   if (source.coverUrl && safeUrl(source.coverUrl) && String(source.coverUrl).length <= 1000) data.coverUrl = String(source.coverUrl);
   const year = Number(source.year); if (year) data.publicationYear = year;
+  const price = parsePrice(source.price); if (price !== null) data.price = price;
+  text("buyInfo", 2000, source.buyInfo);
   return data;
 }
 async function addToWishlist(source) {
@@ -3292,15 +3349,21 @@ function renderWishlist() {
   $("#wishlist-count").textContent = `${wishlistItems.length} item${wishlistItems.length === 1 ? "" : "s"}`; $("#wishlist-tab-count").textContent = String(wishlistItems.length);
   message("#wishlist-message", wishlistError, wishlistError ? "error" : "");
   list.replaceChildren();
+  const priced = wishlistItems.filter((item) => typeof item.price === "number");
+  const total = $("#wishlist-total"); total.classList.toggle("hidden", !wishlistItems.length);
+  total.textContent = `Estimated total: ${taka(priced.reduce((sum, item) => sum + item.price, 0))} (${priced.length} of ${wishlistItems.length} priced)`;
   if (!wishlistItems.length) { if (!wishlistError) list.append(emptyNode("Nothing on the wish list yet. Use “Add to wish list” on a search result.")); return; }
   [...wishlistItems].sort((a, b) => bookCreatedMs(b) - bookCreatedMs(a)).forEach((item) => {
-    const row = document.createElement("div"); row.className = "library-item";
-    const details = document.createElement("div"); const title = document.createElement("strong"); title.textContent = item.title || "Untitled";
+    const row = document.createElement("div"); row.className = "library-item wish-item";
+    const main = document.createElement("div"); main.className = "wish-main";
+    const details = document.createElement("div"); details.className = "wish-text"; const title = document.createElement("strong"); title.textContent = item.title || "Untitled";
     const meta = document.createElement("small"); meta.textContent = [item.author, item.publicationYear, item.publisher, item.genre, item.note].filter(Boolean).join(" · ") || "No other details";
-    details.append(title, meta);
+    const price = document.createElement("strong"); price.textContent = typeof item.price === "number" ? taka(item.price) : "Price not added";
+    details.append(title, meta, price); main.append(makeCover(item), details);
+    const open = document.createElement("button"); open.type = "button"; open.className = "small-button"; open.textContent = "Details"; open.addEventListener("click", () => openWishDialog(item.id));
     const actions = document.createElement("div"); actions.className = "library-actions";
-    actions.append(makeActionButton("Add to library", "wishlist-to-library", item.id), makeActionButton("Remove", "wishlist-remove", item.id, true));
-    row.append(details, actions); list.append(row);
+    actions.append(open, makeActionButton("Add to library", "wishlist-to-library", item.id), makeActionButton("Remove", "wishlist-remove", item.id, true));
+    row.append(main, actions); list.append(row);
   });
 }
 function showDiscoverPane(name) {
@@ -3311,8 +3374,8 @@ function showDiscoverPane(name) {
 document.querySelectorAll("#discover-switch button").forEach((button) => button.addEventListener("click", () => showDiscoverPane(button.dataset.pane)));
 $("#wishlist-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const form = event.currentTarget; const values = new FormData(form); const button = $("#wishlist-submit"); button.disabled = true;
-  try { await addToWishlist({ title: values.get("title"), author: values.get("author"), note: values.get("note") }); form.reset(); $("#wishlist-editor").open = false; }
-  catch (error) { message("#wishlist-message", friendlyError(error), "error"); }
+  try { await addToWishlist({ title: values.get("title"), author: values.get("author"), note: values.get("note"), price: values.get("price"), coverUrl: values.get("coverUrl"), buyInfo: values.get("buyInfo") }); form.reset(); $("#wishlist-editor").open = false; }
+  catch (error) { message("#wishlist-message", wishError(error), "error"); }
   finally { button.disabled = false; }
 });
 function addDaysInput(dateInput, days) {
@@ -3841,6 +3904,8 @@ function buildRestorePlan(data) {
     [["publisher", 120], ["genre", 80], ["note", 500]].forEach(([key, max]) => { const v = restoreStr(item[key], max); if (v) record[key] = v; });
     const cover = restoreStr(item.coverUrl, 1000); if (cover && safeUrl(cover)) record.coverUrl = cover;
     const year = Number(item.publicationYear); if (Number.isFinite(year) && year > 0) record.publicationYear = Math.round(year);
+    if (typeof item.price === "number" && item.price >= 0 && item.price <= 10000000) record.price = item.price;
+    const buyInfo = restoreStr(item.buyInfo, 2000); if (buyInfo) record.buyInfo = buyInfo;
     plan.wishlist.push({ id: item.id, label: title, data: record });
   });
 
